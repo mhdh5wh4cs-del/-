@@ -1,0 +1,734 @@
+
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NEON RACING X - LEVEL 100</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:15px;background:#101820;color:white;font-family:Arial,sans-serif;text-align:center}
+main{max-width:850px;margin:auto}
+h1{color:#28dfff;letter-spacing:3px;margin-bottom:4px}
+.sub{color:#9aabba;font-size:12px;margin-top:0}
+.hud{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin:15px 0}
+.stat{background:#202e3d;border:1px solid #40566b;border-radius:8px;padding:9px 3px;font-size:12px}
+.stat b{display:block;color:#43ddff;font-size:16px;margin-top:5px}
+.difficulty{text-align:left;margin:12px 0}
+#next{font-size:12px;color:#aab8c5;display:block;margin-top:4px}
+.progress{height:9px;background:#293b4c;border-radius:10px;overflow:hidden;margin-top:7px}
+#bar{height:100%;width:0;background:#16c8ed;transition:width .1s}
+canvas{width:100%;height:auto;display:block;background:#18372d;border:2px solid #536477;border-radius:10px;touch-action:none}
+.controls,.menu{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px}
+.menu{grid-template-columns:repeat(3,1fr)}
+button{padding:13px 5px;background:#243747;color:white;border:1px solid #536b82;border-radius:8px;font-weight:bold;font-size:14px;cursor:pointer;touch-action:manipulation}
+button:active{background:#167b9b}
+#message{color:#42dcff;font-weight:bold;min-height:24px;margin-top:15px}
+.help{font-size:12px;color:#aab8c5;line-height:1.6}
+@media(max-width:500px){body{padding:7px}.stat{font-size:10px}.stat b{font-size:13px}button{font-size:11px;padding:12px 2px}}
+</style>
+</head>
+<body>
+<main>
+<h1>NEON RACING X</h1>
+<p class="sub">LEVEL 100 SURVIVAL MODE</p>
+
+<section class="hud">
+<div class="stat">DISTANCE<b id="distance">0m</b></div>
+<div class="stat">SCORE<b id="score">0</b></div>
+<div class="stat">LEVEL<b id="level">1</b></div>
+<div class="stat">HEALTH<b id="health">♥♥♥</b></div>
+<div class="stat">NITRO<b id="nitro">100%</b></div>
+<div class="stat">BEST<b id="best">0m</b></div>
+</section>
+
+<section class="difficulty">
+<b id="stage">LEVEL 1 / EASY</b>
+<span id="next">次のレベルまで500m</span>
+<div class="progress"><div id="bar"></div></div>
+</section>
+
+<canvas id="game" width="760" height="620"></canvas>
+
+<section class="controls">
+<button id="left">◀ 左</button>
+<button id="brake">ブレーキ</button>
+<button id="boost">⚡ BOOST</button>
+<button id="right">右 ▶</button>
+</section>
+
+<section class="menu">
+<button id="start">スタート</button>
+<button id="pause">一時停止</button>
+<button id="restart">リスタート</button>
+</section>
+
+<p class="help">← → / A D：移動　↑ / W / SPACE：ブースト　↓ / S：ブレーキ</p>
+<p id="message">スタートを押してレース開始！</p>
+</main>
+
+<script>
+"use strict";
+
+// ===================================
+// NEON RACING X - GAME CONFIGURATION
+// ===================================
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+
+const W = 760, H = 620;
+const ROAD_L = 125, ROAD_R = 635;
+const LANES = 5;
+const LANE_W = (ROAD_R - ROAD_L) / LANES;
+
+const MAX_LEVEL = 100;
+const BASE_DISTANCE = 500;
+const DISTANCE_INCREMENT = 50;
+
+const $ = id => document.getElementById(id);
+
+let distance = 0;
+let score = 0;
+let health = 3;
+let nitro = 100;
+let speed = 1;
+let scroll = 0;
+let best = 0;
+
+try {
+  best = Number(localStorage.getItem("neonBest")) || 0;
+} catch(e) {}
+
+let cars = [];
+let obstacles = [];
+
+let running = false;
+let gameOver = false;
+let lastTime = 0;
+let carTimer = 0;
+let obstacleTimer = 0;
+
+const keys = {
+  left:false,
+  right:false,
+  brake:false,
+  boost:false
+};
+
+const player = {
+  lane:2,
+  x:380,
+  y:490,
+  invincible:0
+};
+
+const colors = [
+  "#ff5364",
+  "#ffd166",
+  "#7bdff2",
+  "#b28dff",
+  "#ffffff",
+  "#54e39a"
+];
+
+// ===================================
+// LEVEL SYSTEM
+// ===================================
+
+function requiredDistance(level) {
+  return BASE_DISTANCE +
+    (level - 1) * DISTANCE_INCREMENT;
+}
+
+function getLevel() {
+  let remaining = distance;
+  let level = 1;
+
+  while (
+    level < MAX_LEVEL &&
+    remaining >= requiredDistance(level)
+  ) {
+    remaining -= requiredDistance(level);
+    level++;
+  }
+
+  return level;
+}
+
+function getProgress() {
+  let remaining = distance;
+
+  for (let i = 1; i < getLevel(); i++) {
+    remaining -= requiredDistance(i);
+  }
+
+  return remaining;
+}
+
+function getRemaining() {
+  if (getLevel() >= MAX_LEVEL) return 0;
+
+  return requiredDistance(getLevel()) - getProgress();
+}
+
+function getStage() {
+  const lv = getLevel();
+
+  if (lv >= 90) return "EXTREME";
+  if (lv >= 70) return "INSANE";
+  if (lv >= 50) return "VERY HARD";
+  if (lv >= 30) return "HARD";
+  if (lv >= 10) return "NORMAL";
+
+  return "EASY";
+}
+
+function getSettings() {
+  const lv = getLevel();
+
+  return {
+    traffic:Math.min(25,2+Math.floor(lv*0.3)),
+    carGap:Math.max(0.2,1-(lv-1)*0.008),
+    obstacleGap:Math.max(0.22,1.5-(lv-1)*0.012),
+    movingSpeed:1.1+lv*0.12,
+    obstacleChance:Math.min(0.95,0.3+lv*0.006),
+    worldSpeed:Math.min(5,1+(lv-1)*0.025)
+  };
+}
+
+// ===================================
+// HUD
+// ===================================
+
+function updateHUD() {
+  const lv = getLevel();
+
+  $("distance").textContent = Math.floor(distance)+"m";
+  $("score").textContent = Math.floor(score);
+  $("level").textContent = lv;
+
+  $("health").textContent =
+    "♥".repeat(health)+"♡".repeat(3-health);
+
+  $("nitro").textContent = Math.floor(nitro)+"%";
+  $("best").textContent = Math.floor(best)+"m";
+
+  $("stage").textContent =
+    lv===100 ? "LEVEL 100 / MAX" :
+    "LEVEL "+lv+" / "+getStage();
+
+  $("next").textContent =
+    lv===100 ? "最大レベル到達！" :
+    "次のレベルまで "+Math.ceil(getRemaining())+"m";
+
+  $("bar").style.width =
+    (lv===100 ? 100 :
+    getProgress()/requiredDistance(lv)*100)+"%";
+}
+
+// ===================================
+// DRAWING
+// ===================================
+
+function drawCar(x,y,color,own=false) {
+  ctx.save();
+  ctx.translate(x,y);
+
+  ctx.fillStyle="rgba(0,0,0,.4)";
+  ctx.beginPath();
+  ctx.ellipse(4,8,34,43,0,0,Math.PI*2);
+  ctx.fill();
+
+  ctx.fillStyle=color;
+  ctx.beginPath();
+  ctx.roundRect(-24,-41,48,82,10);
+  ctx.fill();
+
+  ctx.fillStyle="#152c3b";
+  ctx.beginPath();
+  ctx.roundRect(-17,-27,34,24,5);
+  ctx.fill();
+
+  ctx.fillStyle="#263f52";
+  ctx.fillRect(-15,12,30,13);
+
+  ctx.fillStyle="#e2f8ff";
+  ctx.fillRect(-18,-37,9,5);
+  ctx.fillRect(9,-37,9,5);
+
+  ctx.fillStyle="#ff4b4b";
+  ctx.fillRect(-18,32,9,5);
+  ctx.fillRect(9,32,9,5);
+
+  ctx.fillStyle="#080d13";
+  ctx.fillRect(-27,-25,7,20);
+  ctx.fillRect(20,-25,7,20);
+  ctx.fillRect(-27,12,7,20);
+  ctx.fillRect(20,12,7,20);
+
+  if(own) {
+    ctx.shadowColor="#35d9ff";
+    ctx.shadowBlur=15;
+    ctx.strokeStyle="#8df1ff";
+    ctx.lineWidth=2;
+    ctx.strokeRect(-24,-41,48,82);
+  }
+
+  ctx.restore();
+}
+
+function drawRoad() {
+  ctx.fillStyle="#18372d";
+  ctx.fillRect(0,0,W,H);
+
+  for(let y=-40;y<H;y+=50) {
+    const yy=y+(scroll*.5)%50;
+    ctx.fillStyle="#214637";
+    ctx.fillRect(0,yy,ROAD_L,24);
+    ctx.fillRect(ROAD_R,yy,W-ROAD_R,24);
+  }
+
+  ctx.fillStyle="#343d47";
+  ctx.fillRect(ROAD_L,0,ROAD_R-ROAD_L,H);
+
+  ctx.fillStyle="#e5e7eb";
+  ctx.fillRect(ROAD_L,0,5,H);
+  ctx.fillRect(ROAD_R-5,0,5,H);
+
+  for(let i=1;i<LANES;i++) {
+    for(let y=-70;y<H;y+=95) {
+      ctx.fillStyle="#aebcc8";
+      ctx.fillRect(
+        ROAD_L+i*LANE_W-2,
+        y+scroll%95,
+        4,48
+      );
+    }
+  }
+}
+
+function drawObstacle(o) {
+  ctx.save();
+  ctx.translate(o.x,o.y);
+
+  if(o.type==="moving") {
+    ctx.shadowColor="#ff55cf";
+    ctx.shadowBlur=14;
+    ctx.fillStyle="#c84dba";
+    ctx.beginPath();
+    ctx.roundRect(-28,-17,56,34,8);
+    ctx.fill();
+
+    ctx.shadowBlur=0;
+    ctx.fillStyle="white";
+    ctx.font="bold 20px sans-serif";
+    ctx.textAlign="center";
+    ctx.fillText("↔",0,7);
+
+  } else if(o.type==="cone") {
+    ctx.fillStyle="#ff8b24";
+    ctx.beginPath();
+    ctx.moveTo(0,-22);
+    ctx.lineTo(20,18);
+    ctx.lineTo(-20,18);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle="white";
+    ctx.fillRect(-10,5,20,5);
+
+  } else if(o.type==="tire") {
+    ctx.fillStyle="#111";
+    ctx.beginPath();
+    ctx.arc(0,0,19,0,Math.PI*2);
+    ctx.fill();
+
+    ctx.strokeStyle="#77818a";
+    ctx.lineWidth=5;
+    ctx.stroke();
+
+  } else {
+    ctx.fillStyle="#bd3c40";
+    ctx.fillRect(-22,-20,44,40);
+
+    ctx.strokeStyle="#ffb4a8";
+    ctx.strokeRect(-16,-14,32,28);
+  }
+
+  ctx.restore();
+}
+
+// ===================================
+// SPAWNING
+// ===================================
+
+function spawnCar() {
+  const settings=getSettings();
+
+  if(cars.length>=settings.traffic) return;
+
+  const lane=Math.floor(Math.random()*LANES);
+
+  if(cars.some(c=>c.lane===lane&&c.y<150)) return;
+
+  cars.push({
+    lane,
+    x:ROAD_L+LANE_W*(lane+0.5),
+    y:-100-Math.random()*120,
+    color:colors[Math.floor(Math.random()*colors.length)],
+    speed:0.65+Math.random()*0.5+getLevel()*0.008
+  });
+}
+
+function spawnObstacle() {
+  const lane=Math.floor(Math.random()*LANES);
+  const baseX=ROAD_L+LANE_W*(lane+0.5);
+
+  const moving=Math.random()<
+    Math.min(0.7,0.15+getLevel()*0.005);
+
+  obstacles.push({
+    lane,
+    x:baseX,
+    baseX,
+    y:-50,
+    type:moving?"moving":
+      ["cone","tire","block"][Math.floor(Math.random()*3)],
+    phase:Math.random()*6,
+    direction:Math.random()<0.5?-1:1
+  });
+}
+
+// ===================================
+// COLLISION
+// ===================================
+
+function hit() {
+  if(player.invincible>0) return;
+
+  health--;
+  player.invincible=1.35;
+  score=Math.max(0,score-100);
+
+  $("message").textContent=
+    "接触！ 残りライフ "+health;
+
+  if(health<=0) endGame();
+}
+
+function endGame() {
+  running=false;
+  gameOver=true;
+
+  if(distance>best) {
+    best=distance;
+    try {
+      localStorage.setItem("neonBest",String(best));
+    } catch(e) {}
+  }
+
+  $("message").textContent=
+    "GAME OVER！ 走行距離 "+Math.floor(distance)+"m";
+
+  updateHUD();
+}
+
+// ===================================
+// GAME UPDATE
+// ===================================
+
+function update(dt) {
+  const settings=getSettings();
+
+  const boosting=
+    keys.boost&&nitro>0&&!keys.brake;
+
+  const targetSpeed=
+    settings.worldSpeed*
+    (boosting?1.8:1)*
+    (keys.brake?0.48:1);
+
+  speed+=(targetSpeed-speed)*Math.min(1,dt*3);
+
+  if(boosting) {
+    nitro=Math.max(0,nitro-25*dt);
+  } else {
+    nitro=Math.min(100,nitro+8*dt);
+  }
+
+  if(keys.left)
+    player.lane=Math.max(0,player.lane-3*dt);
+
+  if(keys.right)
+    player.lane=Math.min(4,player.lane+3*dt);
+
+  player.x=ROAD_L+LANE_W*(player.lane+0.5);
+
+  player.invincible=
+    Math.max(0,player.invincible-dt);
+
+  const travel=170*speed*dt;
+
+  distance+=travel/10;
+  score+=travel*0.15;
+  scroll=(scroll+travel)%1000;
+
+  carTimer+=dt;
+  obstacleTimer+=dt;
+
+  if(carTimer>=settings.carGap) {
+    carTimer=0;
+    spawnCar();
+  }
+
+  if(obstacleTimer>=settings.obstacleGap) {
+    obstacleTimer=0;
+
+    if(Math.random()<settings.obstacleChance) {
+      spawnObstacle();
+    }
+  }
+
+  cars.forEach(c=>{
+    c.y+=150*speed*c.speed*dt;
+  });
+
+  obstacles.forEach(o=>{
+    o.y+=155*speed*dt;
+
+    if(o.type==="moving") {
+      o.phase+=dt*settings.movingSpeed*o.direction;
+
+      o.x=o.baseX+
+        Math.sin(o.phase)*
+        Math.min(100,35+getLevel()*0.7);
+
+      o.x=Math.max(
+        ROAD_L+27,
+        Math.min(ROAD_R-27,o.x)
+      );
+    }
+  });
+
+  cars=cars.filter(c=>c.y<H+100);
+  obstacles=obstacles.filter(o=>o.y<H+70);
+
+  for(const c of cars) {
+    if(
+      Math.abs(c.x-player.x)<43 &&
+      Math.abs(c.y-player.y)<65
+    ) {
+      c.y=H+200;
+      hit();
+    }
+  }
+
+  for(const o of obstacles) {
+    if(
+      Math.abs(o.x-player.x)<39 &&
+      Math.abs(o.y-player.y)<53
+    ) {
+      o.y=H+200;
+      hit();
+    }
+  }
+
+  updateHUD();
+}
+
+// ===================================
+// RENDER
+// ===================================
+
+function draw() {
+  ctx.clearRect(0,0,W,H);
+
+  drawRoad();
+
+  obstacles.forEach(drawObstacle);
+
+  cars.forEach(c=>{
+    drawCar(c.x,c.y,c.color);
+  });
+
+  if(
+    player.invincible<=0 ||
+    Math.floor(performance.now()/90)%2===0
+  ) {
+    drawCar(player.x,player.y,"#12bde8",true);
+  }
+
+  if(!running&&!gameOver) {
+    ctx.fillStyle="rgba(0,0,0,.4)";
+    ctx.fillRect(0,0,W,H);
+
+    ctx.fillStyle="white";
+    ctx.textAlign="center";
+    ctx.font="bold 32px sans-serif";
+    ctx.fillText("NEON RACING X",W/2,265);
+
+    ctx.font="19px sans-serif";
+    ctx.fillText("LEVEL 100 SURVIVAL",W/2,300);
+  }
+
+  if(gameOver) {
+    ctx.fillStyle="rgba(0,0,0,.7)";
+    ctx.fillRect(0,0,W,H);
+
+    ctx.fillStyle="#ff6677";
+    ctx.textAlign="center";
+    ctx.font="bold 42px sans-serif";
+    ctx.fillText("GAME OVER",W/2,270);
+
+    ctx.fillStyle="white";
+    ctx.font="22px sans-serif";
+    ctx.fillText(
+      "DISTANCE "+Math.floor(distance)+"m",
+      W/2,315
+    );
+  }
+}
+
+// ===================================
+// MAIN LOOP
+// ===================================
+
+function loop(time) {
+  const dt=lastTime
+    ? Math.min(0.04,(time-lastTime)/1000)
+    : 0;
+
+  lastTime=time;
+
+  if(running&&!gameOver) update(dt);
+
+  draw();
+  requestAnimationFrame(loop);
+}
+
+// ===================================
+// RESET AND BUTTONS
+// ===================================
+
+function reset() {
+  distance=0;
+  score=0;
+  health=3;
+  nitro=100;
+  speed=1;
+  scroll=0;
+
+  cars=[];
+  obstacles=[];
+
+  carTimer=0;
+  obstacleTimer=0;
+
+  player.lane=2;
+  player.invincible=0;
+
+  running=false;
+  gameOver=false;
+
+  Object.keys(keys).forEach(k=>keys[k]=false);
+
+  $("message").textContent=
+    "スタートを押してレース開始！";
+
+  updateHUD();
+  draw();
+}
+
+$("start").onclick=()=>{
+  if(gameOver) reset();
+
+  running=true;
+  $("message").textContent=
+    "レース開始！障害物に注意！";
+};
+
+$("pause").onclick=()=>{
+  if(!gameOver) {
+    running=!running;
+
+    $("message").textContent=
+      running?"レース再開！":"一時停止中";
+  }
+};
+
+$("restart").onclick=reset;
+
+// ===================================
+// KEYBOARD AND TOUCH CONTROLS
+// ===================================
+
+function bindButton(id,key) {
+  const button=$(id);
+
+  button.addEventListener("pointerdown",e=>{
+    e.preventDefault();
+    keys[key]=true;
+
+    try {
+      button.setPointerCapture(e.pointerId);
+    } catch(err) {}
+  });
+
+  ["pointerup","pointercancel","lostpointercapture"]
+    .forEach(event=>{
+      button.addEventListener(event,()=>{
+        keys[key]=false;
+      });
+    });
+}
+
+bindButton("left","left");
+bindButton("right","right");
+bindButton("brake","brake");
+bindButton("boost","boost");
+
+const keyMap={
+  arrowleft:"left",
+  a:"left",
+  arrowright:"right",
+  d:"right",
+  arrowdown:"brake",
+  s:"brake",
+  arrowup:"boost",
+  w:"boost",
+  " ":"boost"
+};
+
+window.addEventListener("keydown",e=>{
+  const key=keyMap[e.key.toLowerCase()];
+
+  if(key) {
+    keys[key]=true;
+    e.preventDefault();
+  }
+});
+
+window.addEventListener("keyup",e=>{
+  const key=keyMap[e.key.toLowerCase()];
+
+  if(key) {
+    keys[key]=false;
+    e.preventDefault();
+  }
+});
+
+window.addEventListener("blur",()=>{
+  Object.keys(keys).forEach(k=>keys[k]=false);
+});
+
+// ===================================
+// START
+// ===================================
+
+reset();
+requestAnimationFrame(loop);
+
+</script>
+</body>
+</html>
